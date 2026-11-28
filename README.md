@@ -1,24 +1,29 @@
-# ESG database scripts
+﻿# ESG database reference scripts
 
-`01_create_and_seed_reference_data.sql` creates and loads PostgreSQL master tables for countries, states/provinces, industries and sub-industries. Run it from pgAdmin Query Tool after checking that you have selected the intended database. The script uses a transaction; on an error before `COMMIT`, execute `ROLLBACK` before retrying.
+Run the PostgreSQL scripts in this order in pgAdmin Query Tool against the intended database:
 
-The tables use a non-null boolean `is_active` column with default `true`. Earlier master_-prefixed tables are renamed without deleting their rows. If both old and new names exist for any table, the script stops and rolls back so the conflict can be reviewed. Existing tables get the column if it is missing. Inserts use unique keys and `ON CONFLICT DO NOTHING`: reruns add missing records without duplicates, updating existing values, or reactivating records. Check existing tables and constraints before running this script on an established database.
+1. `01_countries.sql`
+2. `02_states.sql` (requires countries)
+3. `03_industries.sql`
+4. `04_sub_industries.sql` (requires industries)
 
-Example: deactivate a country (replace the name with the required value):
+Each script uses its own transaction. If one fails, roll it back and fix the error before continuing. Previously successful scripts are not automatically undone. Review existing table definitions and constraints before running against an established database. If both an old `master_` name and the new name exist, the affected script stops for review.
+
+Each table has `is_active` defaulting to `true`. Repeating a script inserts missing records only; it does not create duplicates, overwrite data, or reactivate rows. Existing values need a separately reviewed update script. For example:
 
 ```sql
 UPDATE countries SET is_active = false WHERE name = 'India';
 ```
 
-Use `true` to reactivate. Each table has its own flag; setting a country or industry inactive does not change its child rows. When the application is updated to read these tables, the queries must explicitly filter for active records, including their parent where appropriate. The current app still reads from source files, so these flags do not change dropdowns yet.
+The current backend country, state, industry and sub-industry dropdowns read these tables and filter active rows. The parent and child flags are checked separately. Some question definitions and carbon-plan calculations still read source-file data and have not yet moved to database tables.
 
-The snapshot contains 196 countries, 1,612 distinct states/provinces, 11 industries, and 74 sub-industries. The source has no states for 125 countries and requires review before production. This script does not create application tables, questions, or emission-factor records.
+The snapshot has 196 countries, 1,612 distinct states, 11 industries and 74 sub-industries. State options are missing for 125 countries. Review the data before production. These scripts do not create the rest of the application schema or seed questions/emission factors.
 
-To regenerate the snapshot after changing backend data, run:
+After source-data changes, regenerate all four scripts:
 
 ```powershell
 cd D:\Biru\DatabaseScripts
 python generate_reference_data_sql.py
 ```
 
-The generator reads the current V2 backend at `D:\Biru\backend\backend_v2\esg-backend-main\esg-backend-main`. Set `ESG_BACKEND_ROOT` if that project moves. Existing rows are not updated by reruns; changes require a separately reviewed update script. Alembic migrations remain in the backend project because the migration tool needs them there.
+The generator uses the V2 backend at `D:\Biru\backend\backend_v2\esg-backend-main\esg-backend-main`; set `ESG_BACKEND_ROOT` if it moves. Alembic migration files remain in the backend project.

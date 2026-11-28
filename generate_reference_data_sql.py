@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -20,7 +21,7 @@ def generate():
     lines = [
         '-- Snapshot of the application\'s current master data. Review before production use.',
         '-- Reruns add missing records only; existing values are not updated or deleted.',
-        '-- This creates separate master tables. Existing application endpoints do not read them yet.',
+        '-- Snapshot of the application reference tables.',
         'BEGIN;',
         "DO $$ DECLARE pair text[]; BEGIN FOREACH pair SLICE 1 IN ARRAY ARRAY[['master_countries','countries'],['master_states','states'],['master_industries','industries'],['master_sub_industries','sub_industries']] LOOP IF to_regclass(format('%I.%I', current_schema(), pair[1])) IS NOT NULL THEN IF to_regclass(format('%I.%I', current_schema(), pair[2])) IS NOT NULL THEN RAISE EXCEPTION 'Both % and % exist in schema %; resolve this before continuing', pair[1], pair[2], current_schema(); END IF; EXECUTE format('ALTER TABLE %I.%I RENAME TO %I', current_schema(), pair[1], pair[2]); END IF; END LOOP; END $$;",
         'CREATE TABLE IF NOT EXISTS countries (name text PRIMARY KEY, is_active boolean NOT NULL DEFAULT true);',
@@ -54,8 +55,33 @@ def generate():
     return '\n'.join(lines)
 
 
+def split_scripts():
+    tables = ('countries', 'states', 'industries', 'sub_industries')
+    groups = {name: [] for name in tables}
+    for line in generate().splitlines():
+        match = re.match(r'^(?:CREATE TABLE IF NOT EXISTS|ALTER TABLE|INSERT INTO) (\w+)', line)
+        if match and match.group(1) in groups:
+            groups[match.group(1)].append(line)
+    result = {}
+    for position, name in enumerate(tables, 1):
+        old = 'master_' + name
+        rename = (
+            "DO $$ BEGIN "
+            f"IF to_regclass(format('%I.%I', current_schema(), '{old}')) IS NOT NULL THEN "
+            f"IF to_regclass(format('%I.%I', current_schema(), '{name}')) IS NOT NULL THEN "
+            f"RAISE EXCEPTION 'Both {old} and {name} exist; resolve before continuing'; END IF; "
+            f"EXECUTE format('ALTER TABLE %I.%I RENAME TO %I', current_schema(), '{old}', '{name}'); "
+            'END IF; END $$;'
+        )
+        header = [f'-- {name}: run scripts in numerical order.',
+                  '-- Adds missing rows only; existing values and active flags remain unchanged.',
+                  'BEGIN;', rename]
+        result[f'{position:02d}_{name}.sql'] = '\n'.join(header + groups[name] + ['COMMIT;', ''])
+    return result
+
+
 if __name__ == '__main__':
-    output = Path(__file__).resolve().parent / '01_create_and_seed_reference_data.sql'
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(generate(), encoding='utf-8', newline='\n')
-    print(f'Wrote {output}')
+    for filename, content in split_scripts().items():
+        output = Path(__file__).resolve().parent / filename
+        output.write_text(content, encoding='utf-8', newline='\n')
+        print(f'Wrote {output}')
