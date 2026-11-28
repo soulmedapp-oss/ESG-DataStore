@@ -1,0 +1,60 @@
+"""Generate a PostgreSQL master-data snapshot from the project's source files."""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(os.getenv('ESG_BACKEND_ROOT', r'D:\Biru\backend\backend_v2\esg-backend-main\esg-backend-main'))
+sys.path.insert(0, str(ROOT / 'src'))
+from constants.index import country_list, country_list_with_states
+
+
+def literal(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def generate():
+    industries = json.loads((ROOT / 'src/assets/industry_emission_targets.json').read_text(encoding='utf-8'))['industry_emission_targets']
+    states = country_list_with_states()
+    lines = [
+        '-- Snapshot of the application\'s current master data. Review before production use.',
+        '-- Reruns add missing records only; existing values are not updated or deleted.',
+        '-- This creates separate master tables. Existing application endpoints do not read them yet.',
+        'BEGIN;',
+        'CREATE TABLE IF NOT EXISTS master_countries (name text PRIMARY KEY, is_active boolean NOT NULL DEFAULT true);',
+        'CREATE TABLE IF NOT EXISTS master_states (country_name text NOT NULL REFERENCES master_countries(name), name text NOT NULL, display_order integer NOT NULL, is_active boolean NOT NULL DEFAULT true, PRIMARY KEY (country_name, name));',
+        'CREATE TABLE IF NOT EXISTS master_industries (id integer PRIMARY KEY, name text NOT NULL UNIQUE, is_active boolean NOT NULL DEFAULT true);',
+        'CREATE TABLE IF NOT EXISTS master_sub_industries (industry_id integer NOT NULL REFERENCES master_industries(id), name text NOT NULL, display_order integer NOT NULL, emission_targets jsonb NOT NULL, is_active boolean NOT NULL DEFAULT true, PRIMARY KEY (industry_id, name));',
+        '-- Add the flag to tables created by the previous script; preserve existing values on reruns.',
+        'ALTER TABLE master_countries ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true;',
+        'ALTER TABLE master_states ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true;',
+        'ALTER TABLE master_industries ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true;',
+        'ALTER TABLE master_sub_industries ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true;',
+    ]
+    for name in country_list:
+        lines.append(f'INSERT INTO master_countries (name) VALUES ({literal(name)}) ON CONFLICT (name) DO NOTHING;')
+    for country in country_list:
+        seen = set()
+        for group in states[country]:
+            for state in group.get('options', []):
+                if state in seen:
+                    continue
+                seen.add(state)
+                lines.append(f'INSERT INTO master_states (country_name, name, display_order) VALUES ({literal(country)}, {literal(state)}, {len(seen)}) ON CONFLICT (country_name, name) DO NOTHING;')
+    for industry in industries:
+        industry_id = int(industry['industry_id'])
+        lines.append(f"INSERT INTO master_industries (id, name) VALUES ({industry_id}, {literal(industry['industry_type'])}) ON CONFLICT (id) DO NOTHING;")
+        for position, sub in enumerate(industry.get('sub_industries', []), 1):
+            targets = {key: value for key, value in sub.items() if key != 'name'}
+            payload = json.dumps(targets, ensure_ascii=False, separators=(',', ':'))
+            lines.append(f"INSERT INTO master_sub_industries (industry_id, name, display_order, emission_targets) VALUES ({industry_id}, {literal(sub['name'])}, {position}, {literal(payload)}::jsonb) ON CONFLICT (industry_id, name) DO NOTHING;")
+    lines.extend(['COMMIT;', ''])
+    return '\n'.join(lines)
+
+
+if __name__ == '__main__':
+    output = Path(__file__).resolve().parent / '01_create_and_seed_reference_data.sql'
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(generate(), encoding='utf-8', newline='\n')
+    print(f'Wrote {output}')
