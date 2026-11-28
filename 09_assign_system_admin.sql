@@ -1,4 +1,5 @@
-﻿-- Assign the existing system-wide ADMIN role to one user.
+-- LEGACY: Do not use for a company user; use scripts 10 and 11 instead.
+-- Assign the existing system-wide ADMIN role to one user.
 -- IMPORTANT: ADMIN is a separate role, not an additional company permission.
 -- Changing a company user's role can affect their normal company access and login.
 -- Use a dedicated administrator account; replace the email before running.
