@@ -1,32 +1,44 @@
-﻿# ESG database reference scripts
+﻿# ESG staging database setup
 
-Run the PostgreSQL scripts in this order in pgAdmin Query Tool against the intended database:
+These PostgreSQL scripts are a reviewed-from-source staging bootstrap candidate. Test with disposable data and obtain business approval of questions, lookup values and emission targets before production use. They do not create a database or configure the database server, credentials, SSL, backups or authorization policies.
 
-1. `01_countries.sql`
-2. `02_states.sql` (requires countries)
-3. `03_industries.sql`
-4. `04_sub_industries.sql` (requires industries)
-5. `05_lookup_categories.sql`
-6. `06_lookup_values.sql` (requires lookup categories)
+## Fresh staging setup
 
-Each script uses its own transaction. If one fails, roll it back and fix the error before continuing. Previously successful scripts are not automatically undone. Review existing table definitions and constraints before running against an established database. If both an old `master_` name and the new name exist, the affected script stops for review.
-
-Each table has `is_active` defaulting to `true`. Repeating a script inserts missing records only; it does not create duplicates, overwrite data, or reactivate rows. Existing values need a separately reviewed update script. For example:
+Connect to the **new, empty staging database** in pgAdmin Query Tool (or Supabase SQL Editor). First verify the database name and schema:
 
 ```sql
-UPDATE countries SET is_active = false WHERE name = 'India';
+SELECT current_database(), current_schema();
 ```
 
-The current backend country, state, industry and sub-industry dropdowns read these tables and filter active rows. The parent and child flags are checked separately. Some question definitions and carbon-plan calculations still read source-file data and have not yet moved to database tables.
+Run each file in the following order and confirm success before continuing:
 
-The snapshot has 196 countries, 1,612 distinct states, 11 industries, 74 sub-industries, 15 lookup categories and 1,508 distinct lookup values. State options are missing for 125 countries. Review the data before production. These scripts do not create the rest of the application schema or seed questions/emission factors.
+1. `00_application_schema.sql` — creates the application tables, types and indexes, including commute invitations. It creates `alembic_version` and records the already-included `001_commute_invitations` revision. **Run only in a new, empty application schema.** It refuses existing application tables; do not use it to upgrade an existing database and do not run the commute invitation migration separately.
+2. `01_countries.sql`
+3. `02_states.sql`
+4. `03_industries.sql`
+5. `04_sub_industries.sql`
+6. `05_lookup_categories.sql`
+7. `06_lookup_values.sql`
+8. `07_initial_questions.sql` — inserts the initial 407 question definitions and records seed batch `initial_questions_v1`. A rerun with that marker is a no-op; if questions already exist without the marker, the script refuses to run. It does not update old questions.
+9. `08_verify_bootstrap.sql` — read-only counts and migration/seed markers.
 
-After source-data changes, regenerate all four scripts:
+Expected initial counts: countries 196, states 1,612, industries 11, sub_industries 74, lookup_categories 15, lookup_values 1,508, questions 407. These are snapshot counts, not business approval. State options are absent for 125 countries. No administrator user or emission-factor rows are created; do not use the hard-coded admin seeder. Company/customer records start empty.
+
+Each write script has its own transaction: if one fails, execute `ROLLBACK` in the same SQL session before investigating. Earlier completed scripts are not undone. The `00` baseline is deliberately not repeatable and protects existing application tables and types. Reference scripts use unique keys and `ON CONFLICT DO NOTHING`: reruns add missing rows but never update or reactivate existing ones. If old `master_` and new names both exist, the reference script refuses to choose between them.
+
+Each reference table has an `is_active` boolean, defaulting to true. Country, state, industry, sub-industry and live lookup endpoints use active data. Some options in question definitions and carbon-plan target calculations remain file-based and require separate migration/versioning work.
+
+## Regenerating snapshots
+
+Use the V2 backend's Python environment with SQLAlchemy installed, and run:
 
 ```powershell
 cd D:\Biru\DatabaseScripts
+python generate_application_bootstrap.py
 python generate_reference_data_sql.py
 python generate_lookup_sql.py
 ```
 
-The generator uses the V2 backend at `D:\Biru\backend\backend_v2\esg-backend-main\esg-backend-main`; set `ESG_BACKEND_ROOT` if it moves. Alembic migration files remain in the backend project.
+The generators read the current V2 backend at `D:\Biru\backend\backend_v2\esg-backend-main\esg-backend-main`. Set `ESG_BACKEND_ROOT` if it moves. Regeneration is for development: review the diffs and create a new migration for changes to an existing database. Never replace a production baseline and rerun it against live tables.
+
+The Alembic migration files remain in the backend repository. SQL-managed reference tables and `seed_history` are excluded from Alembic autogeneration by the backend's filter; apply updates to them via reviewed scripts. The baseline tracks only the existing invitation revision, not future revisions.
