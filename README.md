@@ -42,3 +42,7 @@ python generate_lookup_sql.py
 The generators read the current V2 backend at `D:\Biru\backend\backend_v2\esg-backend-main\esg-backend-main`. Set `ESG_BACKEND_ROOT` if it moves. Regeneration is for development: review the diffs and create a new migration for changes to an existing database. Never replace a production baseline and rerun it against live tables.
 
 The Alembic migration files remain in the backend repository. SQL-managed reference tables and `seed_history` are excluded from Alembic autogeneration by the backend's filter; apply updates to them via reviewed scripts. The baseline tracks only the existing invitation revision, not future revisions.
+
+### Assigning a system administrator
+
+`09_assign_system_admin.sql` assigns the existing `ADMIN` role to exactly one user, identified by email. Replace the placeholder with the dedicated administrator account's email before executing it in pgAdmin's Query Tool against the intended database. The script fails if the address is missing or does not identify exactly one user, and rerunning it does not create a duplicate. The user must sign in again after promotion. `ADMIN` is a system-wide role and is distinct from company roles: converting an ordinary company user changes their normal login and access, so use a dedicated account. To revoke, an authorized operator must explicitly assign the account's appropriate previous role; do not guess or mass-update users.
