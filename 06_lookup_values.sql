@@ -1,6 +1,27 @@
--- Run after 05_lookup_categories.sql. Existing rows are never overwritten.
+-- Reset and seed lookup_values. This removes existing rows and audit history.
 BEGIN;
-CREATE TABLE IF NOT EXISTS lookup_values (category_name text NOT NULL REFERENCES lookup_categories(name), value text NOT NULL, display_order integer NOT NULL, is_active boolean NOT NULL DEFAULT true, PRIMARY KEY (category_name, value));
+DO $$
+DECLARE
+    seed_admin uuid := nullif(current_setting('app.geography_seed_admin_id', true), '')::uuid;
+    candidates uuid[];
+BEGIN
+    IF seed_admin IS NULL THEN
+        SELECT array_agg(id) INTO candidates FROM users
+        WHERE lower(email) = 'sysadmin@cleaffo.com'
+            AND username IN ('sysadmin', 'sysadmi') AND (role = 'ADMIN' OR is_admin);
+        IF coalesce(cardinality(candidates), 0) = 1 THEN
+            seed_admin := candidates[1];
+        END IF;
+    END IF;
+    IF seed_admin IS NULL OR NOT EXISTS (
+        SELECT 1 FROM users WHERE id = seed_admin AND (role = 'ADMIN' OR is_admin)
+    ) THEN
+        RAISE EXCEPTION 'Provision the default seed admin or set app.geography_seed_admin_id to a system administrator UUID';
+    END IF;
+    PERFORM set_config('app.geography_seed_admin_id', seed_admin::text, true);
+END $$;
+DROP TABLE IF EXISTS lookup_values;
+CREATE TABLE lookup_values (inserted_at timestamptz, inserted_by uuid, modified_at timestamptz, modified_by uuid, category_name text NOT NULL REFERENCES lookup_categories(name), value text NOT NULL, display_order integer NOT NULL, is_active boolean NOT NULL DEFAULT true, PRIMARY KEY (category_name, value));
 INSERT INTO lookup_values (category_name, value, display_order) VALUES ('Waste Types', 'Metal', 1) ON CONFLICT (category_name, value) DO NOTHING;
 INSERT INTO lookup_values (category_name, value, display_order) VALUES ('Waste Types', 'Non-metal', 2) ON CONFLICT (category_name, value) DO NOTHING;
 INSERT INTO lookup_values (category_name, value, display_order) VALUES ('Waste Types', 'Plastic', 3) ON CONFLICT (category_name, value) DO NOTHING;
@@ -1509,4 +1530,5 @@ INSERT INTO lookup_values (category_name, value, display_order) VALUES ('Fuel Un
 INSERT INTO lookup_values (category_name, value, display_order) VALUES ('Fuel Unit Types', 'Kg', 2) ON CONFLICT (category_name, value) DO NOTHING;
 INSERT INTO lookup_values (category_name, value, display_order) VALUES ('Fuel Unit Types', 'L', 3) ON CONFLICT (category_name, value) DO NOTHING;
 INSERT INTO lookup_values (category_name, value, display_order) VALUES ('Fuel Unit Types', 'Kwh', 4) ON CONFLICT (category_name, value) DO NOTHING;
+UPDATE lookup_values SET inserted_at = now(), modified_at = now(), inserted_by = nullif(current_setting('app.geography_seed_admin_id', true), '')::uuid, modified_by = nullif(current_setting('app.geography_seed_admin_id', true), '')::uuid;
 COMMIT;

@@ -6,6 +6,7 @@ from pathlib import Path
 ROOT = Path(os.getenv('ESG_BACKEND_ROOT', r'D:\Biru\backend\backend_v2\esg-backend-main\esg-backend-main'))
 sys.path.insert(0, str(ROOT / 'src'))
 from constants import index as source
+from generate_reference_data_sql import reset_seed_script
 
 CATEGORIES = [
     ('Waste Types', 'waste_types', True),
@@ -43,8 +44,10 @@ def generate():
                 continue
             seen.add(value)
             values.append(f'INSERT INTO lookup_values (category_name, value, display_order) VALUES ({literal(name)}, {literal(value)}, {len(seen)}) ON CONFLICT (category_name, value) DO NOTHING;')
-    return {'05_lookup_categories.sql': '\n'.join(categories + ['COMMIT;', '']),
-            '06_lookup_values.sql': '\n'.join(values + ['COMMIT;', ''])}
+    return {
+        '05_lookup_categories.sql': reset_seed_script('lookup_categories', categories, 'lookup_values'),
+        '06_lookup_values.sql': reset_seed_script('lookup_values', values),
+    }
 
 
 if __name__ == '__main__':

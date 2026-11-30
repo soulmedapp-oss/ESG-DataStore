@@ -1,9 +1,27 @@
--- sub_industries: run scripts in numerical order.
--- Adds missing rows only; existing values and active flags remain unchanged.
+-- Reset and seed sub_industries. This removes existing rows and audit history.
 BEGIN;
-DO $$ BEGIN IF to_regclass(format('%I.%I', current_schema(), 'master_sub_industries')) IS NOT NULL THEN IF to_regclass(format('%I.%I', current_schema(), 'sub_industries')) IS NOT NULL THEN RAISE EXCEPTION 'Both master_sub_industries and sub_industries exist; resolve before continuing'; END IF; EXECUTE format('ALTER TABLE %I.%I RENAME TO %I', current_schema(), 'master_sub_industries', 'sub_industries'); END IF; END $$;
-CREATE TABLE IF NOT EXISTS sub_industries (industry_id integer NOT NULL REFERENCES industries(id), name text NOT NULL, display_order integer NOT NULL, emission_targets jsonb NOT NULL, is_active boolean NOT NULL DEFAULT true, PRIMARY KEY (industry_id, name));
-ALTER TABLE sub_industries ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true;
+DO $$
+DECLARE
+    seed_admin uuid := nullif(current_setting('app.geography_seed_admin_id', true), '')::uuid;
+    candidates uuid[];
+BEGIN
+    IF seed_admin IS NULL THEN
+        SELECT array_agg(id) INTO candidates FROM users
+        WHERE lower(email) = 'sysadmin@cleaffo.com'
+            AND username IN ('sysadmin', 'sysadmi') AND (role = 'ADMIN' OR is_admin);
+        IF coalesce(cardinality(candidates), 0) = 1 THEN
+            seed_admin := candidates[1];
+        END IF;
+    END IF;
+    IF seed_admin IS NULL OR NOT EXISTS (
+        SELECT 1 FROM users WHERE id = seed_admin AND (role = 'ADMIN' OR is_admin)
+    ) THEN
+        RAISE EXCEPTION 'Provision the default seed admin or set app.geography_seed_admin_id to a system administrator UUID';
+    END IF;
+    PERFORM set_config('app.geography_seed_admin_id', seed_admin::text, true);
+END $$;
+DROP TABLE IF EXISTS sub_industries;
+CREATE TABLE sub_industries (inserted_at timestamptz, inserted_by uuid, modified_at timestamptz, modified_by uuid, industry_id integer NOT NULL REFERENCES industries(id), name text NOT NULL, display_order integer NOT NULL, emission_targets jsonb NOT NULL, is_active boolean NOT NULL DEFAULT true, PRIMARY KEY (industry_id, name));
 INSERT INTO sub_industries (industry_id, name, display_order, emission_targets) VALUES (1, 'Apparel, accessories and footwear', 1, '{"short_term":{"scope_1":42,"scope_2":42,"scope_3":30},"medium_term":{"scope_1":65,"scope_2":65,"scope_3":50},"long_term":{"scope_1":95,"scope_2":95,"scope_3":95}}'::jsonb) ON CONFLICT (industry_id, name) DO NOTHING;
 INSERT INTO sub_industries (industry_id, name, display_order, emission_targets) VALUES (1, 'Appliance manufacturing', 2, '{"short_term":{"scope_1":42,"scope_2":42,"scope_3":30},"medium_term":{"scope_1":65,"scope_2":65,"scope_3":50},"long_term":{"scope_1":95,"scope_2":95,"scope_3":95}}'::jsonb) ON CONFLICT (industry_id, name) DO NOTHING;
 INSERT INTO sub_industries (industry_id, name, display_order, emission_targets) VALUES (1, 'Building products & furnishings', 3, '{"short_term":{"scope_1":42,"scope_2":42,"scope_3":30},"medium_term":{"scope_1":65,"scope_2":65,"scope_3":50},"long_term":{"scope_1":95,"scope_2":95,"scope_3":95}}'::jsonb) ON CONFLICT (industry_id, name) DO NOTHING;
@@ -78,4 +96,5 @@ INSERT INTO sub_industries (industry_id, name, display_order, emission_targets) 
 INSERT INTO sub_industries (industry_id, name, display_order, emission_targets) VALUES (11, 'Oil & Gas - Midstream', 6, '{"short_term":{"scope_1":42,"scope_2":42,"scope_3":25},"medium_term":{"scope_1":65,"scope_2":65,"scope_3":50},"long_term":{"scope_1":90,"scope_2":90,"scope_3":90}}'::jsonb) ON CONFLICT (industry_id, name) DO NOTHING;
 INSERT INTO sub_industries (industry_id, name, display_order, emission_targets) VALUES (11, 'Oil & Gas - Refining & Marketing', 7, '{"short_term":{"scope_1":42,"scope_2":42,"scope_3":25},"medium_term":{"scope_1":65,"scope_2":65,"scope_3":50},"long_term":{"scope_1":90,"scope_2":90,"scope_3":90}}'::jsonb) ON CONFLICT (industry_id, name) DO NOTHING;
 INSERT INTO sub_industries (industry_id, name, display_order, emission_targets) VALUES (11, 'Oil & Gas - Services', 8, '{"short_term":{"scope_1":42,"scope_2":42,"scope_3":25},"medium_term":{"scope_1":65,"scope_2":65,"scope_3":50},"long_term":{"scope_1":90,"scope_2":90,"scope_3":90}}'::jsonb) ON CONFLICT (industry_id, name) DO NOTHING;
+UPDATE sub_industries SET inserted_at = now(), modified_at = now(), inserted_by = nullif(current_setting('app.geography_seed_admin_id', true), '')::uuid, modified_by = nullif(current_setting('app.geography_seed_admin_id', true), '')::uuid;
 COMMIT;

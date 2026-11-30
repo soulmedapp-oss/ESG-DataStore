@@ -55,6 +55,74 @@ def generate():
     return '\n'.join(lines)
 
 
+SEED_ADMIN = "nullif(current_setting('app.geography_seed_admin_id', true), '')::uuid"
+SEED_ADMIN_CHECK = f"""DO $$
+DECLARE
+    seed_admin uuid := {SEED_ADMIN};
+    candidates uuid[];
+BEGIN
+    IF seed_admin IS NULL THEN
+        SELECT array_agg(id) INTO candidates FROM users
+        WHERE lower(email) = 'sysadmin@cleaffo.com'
+            AND username IN ('sysadmin', 'sysadmi') AND (role = 'ADMIN' OR is_admin);
+        IF coalesce(cardinality(candidates), 0) = 1 THEN
+            seed_admin := candidates[1];
+        END IF;
+    END IF;
+    IF seed_admin IS NULL OR NOT EXISTS (
+        SELECT 1 FROM users WHERE id = seed_admin AND (role = 'ADMIN' OR is_admin)
+    ) THEN
+        RAISE EXCEPTION 'Provision the default seed admin or set app.geography_seed_admin_id to a system administrator UUID';
+    END IF;
+    PERFORM set_config('app.geography_seed_admin_id', seed_admin::text, true);
+END $$;"""
+
+
+def geography_seed_lines(lines):
+    result = []
+    for line in lines:
+        if not line.startswith('INSERT INTO '):
+            continue
+        insert, conflict = line.rsplit(') ON CONFLICT', 1)
+        columns, values = insert.split(') VALUES (', 1)
+        if columns.startswith('INSERT INTO states '):
+            country, state_values = re.fullmatch(r"('(?:[^']|'')*'), (.+)", values).groups()
+            columns = columns.replace('country_name', 'country_id')
+            values = f'(SELECT id FROM countries WHERE name = {country}), {state_values}'
+            conflict = conflict.replace('(country_name, name)', '(country_id, name)', 1)
+        result.append(
+            f'{columns}, inserted_at, inserted_by, modified_at, modified_by) VALUES '
+            f'({values}, now(), {SEED_ADMIN}, now(), {SEED_ADMIN}) ON CONFLICT{conflict}'
+        )
+    return result
+
+
+
+
+def reset_seed_script(table, lines, child=None):
+    ddl = next(line for line in lines if line.startswith('CREATE TABLE'))
+    ddl = ddl.replace('CREATE TABLE IF NOT EXISTS', 'CREATE TABLE')
+    audit_columns = (
+        'inserted_at timestamptz, inserted_by uuid, '
+        'modified_at timestamptz, modified_by uuid'
+    )
+    ddl = ddl.replace(' (', f' ({audit_columns}, ', 1)
+    drops = [f'DROP TABLE IF EXISTS {child};'] if child else []
+    drops.append(f'DROP TABLE IF EXISTS {table};')
+    inserts = [line for line in lines if line.startswith('INSERT INTO ')]
+    audit = (
+        f'UPDATE {table} SET inserted_at = now(), modified_at = now(), '
+        f'inserted_by = {SEED_ADMIN}, modified_by = {SEED_ADMIN};'
+    )
+    return '\n'.join([
+        f'-- Reset and seed {table}. This removes existing rows and audit history.',
+        *([f'-- Also drops {child}; run its seed script next.'] if child else []),
+        'BEGIN;', SEED_ADMIN_CHECK, *drops, ddl, *inserts, audit, 'COMMIT;', '',
+    ])
+
+
+
+
 def split_scripts():
     tables = ('countries', 'states', 'industries', 'sub_industries')
     groups = {name: [] for name in tables}
@@ -64,19 +132,20 @@ def split_scripts():
             groups[match.group(1)].append(line)
     result = {}
     for position, name in enumerate(tables, 1):
-        old = 'master_' + name
-        rename = (
-            "DO $$ BEGIN "
-            f"IF to_regclass(format('%I.%I', current_schema(), '{old}')) IS NOT NULL THEN "
-            f"IF to_regclass(format('%I.%I', current_schema(), '{name}')) IS NOT NULL THEN "
-            f"RAISE EXCEPTION 'Both {old} and {name} exist; resolve before continuing'; END IF; "
-            f"EXECUTE format('ALTER TABLE %I.%I RENAME TO %I', current_schema(), '{old}', '{name}'); "
-            'END IF; END $$;'
-        )
-        header = [f'-- {name}: run scripts in numerical order.',
-                  '-- Adds missing rows only; existing values and active flags remain unchanged.',
-                  'BEGIN;', rename]
-        result[f'{position:02d}_{name}.sql'] = '\n'.join(header + groups[name] + ['COMMIT;', ''])
+        if name in ('countries', 'states'):
+            header = [
+                f'-- {name}: run after 00_geography_schema.sql.',
+                '-- Uses the default seed admin or the app.geography_seed_admin_id session setting.',
+                '-- Adds missing rows only; existing values and audit history remain unchanged.',
+                'BEGIN;', SEED_ADMIN_CHECK,
+            ]
+            result[f'{position:02d}_{name}.sql'] = '\n'.join(
+                header + geography_seed_lines(groups[name]) + ['COMMIT;', '']
+            )
+            continue
+
+        child = 'sub_industries' if name == 'industries' else None
+        result[f'{position:02d}_{name}.sql'] = reset_seed_script(name, groups[name], child)
     return result
 
 
